@@ -28,12 +28,27 @@ def _validate_existing_schema(connection) -> None:
         for column in models.Base.metadata.tables[table].columns
         if column.name not in {item["name"] for item in inspector.get_columns(table)}
     }
-    if missing_tables or missing_columns:
+    incompatible_columns = set()
+    for table in expected_tables & actual_tables:
+        actual_columns = {
+            item["name"]: item for item in inspector.get_columns(table)
+        }
+        for column in models.Base.metadata.tables[table].columns:
+            actual = actual_columns.get(column.name)
+            if actual is None:
+                continue
+            if not column.type._compare_type_affinity(actual["type"]):
+                incompatible_columns.add(f"{table}.{column.name} (tipo)")
+            if bool(actual["nullable"]) != bool(column.nullable):
+                incompatible_columns.add(f"{table}.{column.name} (nulo)")
+    if missing_tables or missing_columns or incompatible_columns:
         details = []
         if missing_tables:
             details.append("tabelas: " + ", ".join(sorted(missing_tables)))
         if missing_columns:
             details.append("colunas: " + ", ".join(sorted(missing_columns)))
+        if incompatible_columns:
+            details.append("colunas incompatíveis: " + ", ".join(sorted(incompatible_columns)))
         raise RuntimeError(
             "Esquema legado incompleto; migração automática interrompida para evitar perda/erro: "
             + "; ".join(details)
