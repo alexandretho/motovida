@@ -5,25 +5,21 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from app import models  # noqa: F401
-from app.config import DATABASE_URL, render_alembic_database_url
+from app.config import DATABASE_URL
 
 config = context.config
 migration_url_override = os.environ.get("ALEMBIC_DATABASE_URL")
-migration_url = (
-    migration_url_override.replace("%", "%%")
-    if migration_url_override is not None
-    else render_alembic_database_url(DATABASE_URL)
-)
+migration_url = migration_url_override or DATABASE_URL.render_as_string(hide_password=False)
 if config.config_file_name is not None:
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-config.set_main_option("sqlalchemy.url", migration_url)
+config.set_main_option("sqlalchemy.url", migration_url.replace("%", "%%"))
 target_metadata = models.Base.metadata
 
 
 def run_migrations_offline() -> None:
     context.configure(
-        url=str(DATABASE_URL),
+        url=config.get_main_option("sqlalchemy.url"),
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},

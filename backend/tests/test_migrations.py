@@ -72,10 +72,92 @@ def test_incomplete_legacy_schema_fails_without_stamping(tmp_path):
     with engine.begin() as connection:
         connection.execute(text("CREATE TABLE users (id INTEGER PRIMARY KEY)"))
 
+    with engine.begin() as connection:
+        connection.execute(text("INSERT INTO users (id) VALUES (7)"))
+
+    def schema_snapshot():
+        inspector = inspect(engine)
+        return {
+            table: {
+                "columns": [
+                    (column["name"], str(column["type"]), column["nullable"])
+                    for column in inspector.get_columns(table)
+                ],
+                "primary_key": inspector.get_pk_constraint(table).get("constrained_columns"),
+                "foreign_keys": [
+                    (fk.get("constrained_columns"), fk.get("referred_table"), fk.get("referred_columns"))
+                    for fk in inspector.get_foreign_keys(table)
+                ],
+                "indexes": [
+                    (index["name"], index.get("column_names"), index.get("unique"))
+                    for index in inspector.get_indexes(table)
+                ],
+            }
+            for table in sorted(inspector.get_table_names())
+        }
+
+    before_schema = schema_snapshot()
+    with engine.connect() as connection:
+        before_rows = connection.execute(text("SELECT id FROM users ORDER BY id")).all()
+
     with pytest.raises(RuntimeError, match="incompleto"):
         migrate_database(engine)
 
-    assert "alembic_version" not in inspect(engine).get_table_names()
+    assert schema_snapshot() == before_schema
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT id FROM users ORDER BY id")).all() == before_rows
+        assert connection.scalar(
+            text("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='alembic_version'")
+        ) == 0
+
+
+def test_database_at_head_remains_unchanged(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'already-at-head.db'}")
+    migrate_database(engine)
+    with engine.begin() as connection:
+        connection.execute(
+            text("INSERT INTO users (email, password_hash, role, created_at) VALUES (:email, :hash, :role, :created)"),
+            {"email": "head@example.test", "hash": "hash", "role": "admin", "created": "2026-01-01 00:00:00"},
+        )
+
+    def schema_snapshot():
+        inspector = inspect(engine)
+        return {
+            table: {
+                "columns": [
+                    (column["name"], str(column["type"]), column["nullable"])
+                    for column in inspector.get_columns(table)
+                ],
+                "primary_key": inspector.get_pk_constraint(table).get("constrained_columns"),
+                "foreign_keys": [
+                    (fk.get("constrained_columns"), fk.get("referred_table"), fk.get("referred_columns"))
+                    for fk in inspector.get_foreign_keys(table)
+                ],
+                "indexes": [
+                    (index["name"], index.get("column_names"), index.get("unique"))
+                    for index in inspector.get_indexes(table)
+                ],
+            }
+            for table in sorted(inspector.get_table_names())
+        }
+
+    before_schema = schema_snapshot()
+    with engine.connect() as connection:
+        before_version = connection.scalar(text("SELECT version_num FROM alembic_version"))
+        before_user = connection.execute(
+            text("SELECT email, password_hash, role, created_at FROM users WHERE email=:email"),
+            {"email": "head@example.test"},
+        ).one()
+
+    migrate_database(engine)
+
+    assert schema_snapshot() == before_schema
+    with engine.connect() as connection:
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == before_version
+        assert connection.execute(
+            text("SELECT email, password_hash, role, created_at FROM users WHERE email=:email"),
+            {"email": "head@example.test"},
+        ).one() == before_user
 
 
 def test_alembic_url_keeps_reserved_characters_in_password():
